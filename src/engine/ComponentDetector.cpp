@@ -113,22 +113,16 @@ float calculateAngleFromRect(const cv::RotatedRect& rect) {
 
     if (len1_sq >= len2_sq) {
         // Usar el borde 0-1 como referencia
-        // El ángulo de minAreaRect es relativo al lado corto a veces,
-        // pero aquí usamos el producto punto para ser consistente
-        // Ángulo del borde 0-1 respecto al eje X
         angle = std::atan2(dy1, dx1) * 180.0f / CV_PI;
-
-        // Normalizar a [0, 180) rangos
-        if (angle < 0) angle += 180.0f;
-        if (angle >= 180.0f) angle -= 180.0f;
     } else {
         // Usar el borde 1-2 como referencia
         angle = std::atan2(dy2, dx2) * 180.0f / CV_PI;
-
-        // Normalizar a [0, 180) rangos
-        if (angle < 0) angle += 180.0f;
-        if (angle >= 180.0f) angle -= 180.0f;
     }
+
+    // Normalizar a [0, 360) grados (no a [0, 180))
+    // atan2 returns [-180, 180], convertimos a [0, 360)
+    if (angle < 0) angle += 360.0f;
+    if (angle >= 360.0f) angle -= 360.0f;
 
     return angle;
 }

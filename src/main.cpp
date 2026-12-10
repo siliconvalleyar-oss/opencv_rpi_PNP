@@ -113,10 +113,10 @@ int main(int argc, char* argv[]) {
             return 1;
         }
 
-        // Detectar componente usando la estructura de ComponentDetector
-        // Usar parámetros permisivos para asegurar detección en modo prueba
+// Detectar componente usando la estructura de ComponentDetector
+        // Usar modo grayscale con umbral adaptativo y área mínima baja
         DetectionResult result;
-        bool detected = ComponentDetector::detect(frame, result, 0.0, true, 0, 255, 0, 255);
+        bool detected = ComponentDetector::detect(frame, result, 0.0, false, 0, 0, 0, 0);
 
         if (detected) {
             // Convertir coordenadas a mm (factor de conversión ejemplo: 1 pixel = 0.01 mm)
