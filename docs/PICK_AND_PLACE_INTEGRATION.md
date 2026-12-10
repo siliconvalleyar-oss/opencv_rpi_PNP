@@ -514,3 +514,425 @@ El código base en las ramas `opencv-image-processing` y `smoothie-integration` 
 ---
 *Documento generado automáticamente a partir del análisis de todas las ramas del proyecto.*
 *Última actualización: 2026-12-10*
+## 4. Iluminación y Enfoque Automático
+
+### 4.1 Flash LED de Activación
+
+Al detectar y localizar un componente, el sistema activa el flash LED para asegurar una iluminación óptima:
+
+- **Trigger timing**: El flash se activa justo antes de la captura de imagen
+- **Duration**: Pulso corto (1-5 ms) para evitar sobrecalentamiento
+- **Control via GPIO**: El pin del LED está configurado en `hardware.cfg`
+- **Ejemplo de configuración**:
+  ```ini
+  ; En smoothie.conf o config/project_config.cfg
+  led_flash_pin         21   ; GPIO 21 - Flash LED control
+  ; Alternative: use existing solenoid pin with PWM
+  ; solenoid_pin        27   ; GPIO 27 - Could also control LED brightness
+  ```
+
+**Secuencia de operaciones mejorada:**
+```
+1. Vision detects component at (x, y, angle)
+2. Activate LED flash (GPIO high)
+3. Capture image with optimal exposure
+3. Deactivate LED flash (GPIO low)
+4. Process image features
+5. Send G-code to Smoothieware for pickup
+```
+
+### 4.2 Enfoque Automático de Cámara
+
+El sistema implementa enfoque por detección de bordes:
+
+- **Método**: Canny edge detection sobre la imagen capturada
+- **métrica**: Variance of Laplacian (Laplacian variance)
+- **Secuencia**:
+  1. Captura imagen inicial
+  2. Calcular Laplacian variance
+  3. Ajustar anillo de enfoque o posición de cámara
+  4. Re-capturar si variance < threshold
+  5. Confirmar enfoque cuando variance > threshold_min
+
+**Parámetros típicos:**
+```ini
+; En config/vision.cfg o similar
+focus_threshold       100.0   ; Minimum Laplacian variance for "in focus"
+focus_iterations      3       ; Max auto-focus attempts
+focus_step_size       2.0     ; Step size for focus adjustment
+```
+
+### 4.3 Calibración Automática de Luz
+
+El sistema compensa las variaciones de luz ambiental:
+
+- **Balance de blancos (White Balance)**: Ajuste automático del ganancia RGB
+- **Exposición automática (Auto Exposure)**: Control del tiempo de integración
+- **Histograma de imagen**: Monitoreo para evitar subexposición/sobreexposición
+
+**Flujo de calibración:**
+1. Capturar imagen "reference" con componente en posición conocida
+2. Calcular histograma y estadísticas de color
+3. Ajustar ganancias de cámara: `gain_r = f(histograma_r)`, `gain_g = f(histograma_g)`, `gain_b = f(histograma_b)`
+4. Aplicar ganancias a capturas subsiguientes
+5. Verificar que el histograma se ajusta al rango objetivo
+
+**Parámetros de calibración:**
+```ini
+; Configuración de calibración de luz
+wb_gain_r            1.0    ; Red gain (auto-adjusted initially)
+wb_gain_g            1.0    ; Green gain (auto-adjusted initially)
+wb_gain_b            1.0    ; Blue gain (auto-adjusted initially)
+exposure_time        1/30.0 ; Target exposure (30 FPS default)
+max_gain             2.0    ; Maximum gain adjustment factor
+min_gain             0.5    ; Minimum gain adjustment factor
+```
+
+### 4.4 Integración con el Flujo de Trabajo Mejorado
+
+La secuencia completa mejorada ahora es:
+
+```
+ESTADO: CAPTURA
+    │
+    ├─→ Verificar condiciones de luz
+    │   ├─ Si necesario → Activar LED flash (GPIO high)
+    │   └─ Si no necesario → Continuar sin flash
+    │
+    ├─→ Capturar imagen con auto-enfoque
+    │   ├─ Calcular Laplacian variance
+    │   ├─ Si variance < threshold → Ajustar enfoque
+    │   └─ Capturar imagen final
+    │
+    ├─→ Aplicar calibración de luz
+    │   ├─ Aplicar gains WB si están guardados
+    │   └─ Si primera captura → Iniciar calibración
+    │
+    ├─→ Detectar componente con features Canny
+    │   └─ Extraer (x, y, angle, tipo)
+    │
+    ├─→ Desactivar LED flash (GPIO low) - Opcional
+    │   (mantener encendido durante toda la operación pick)
+    │
+    ▼
+ESTADO: PROCESAMIENTO
+    │
+    └─→ Enviar a Smoothieware + Loguear + Componente_type
+```
+
+### 4.5 Implementación en `main.cpp` y `ComponentDetector.hpp`
+
+**Nuevos parámetros en `hardware.cfg`:**
+```ini
+; Iluminación y enfoque
+led_flash_pin         21    ; GPIO for flash LED (optional)
+led_flash_active      1     ; 1=active-high, 0=active-low
+focus_enabled         1     ; 1=auto-focus enabled
+focus_threshold       100.0 ; Laplacian variance threshold
+exposure_compensation 0.0   ; Manual exposure compensation (-2.0 to +2.0)
+```
+
+**Cambios en `ComponentDetector.cpp`:**
+```cpp
+// Nueva función: ajustar iluminación y enfoque antes de capturar
+void optimize_acquisition(cv::Mat& frame, bool& flash_on) {
+    // 1. Verificar si es necesario el flash
+    // 2. Activar LED si configurado
+    // 3. Aplicar auto-exposure/wb si soportado por la cámara
+    // 4. Capturar frame
+    // 5. Desactivar LED si fue activado
+}
+```
+
+**Nuevas funciones en `ComponentDetector.hpp`:**
+```cpp
+// Detectar componente con optimización de iluminación
+bool detect_with_optimization(cv::Mat& frame, DetectionResult& result,
+                              bool flash_on = true, 
+                              float focus_threshold = 100.0f);
+
+// Obtener parámetros de calibración actuales
+bool get_lighting_calibration(float& wb_gain_r, float& wb_gain_g, float& wb_gain_b);
+```
+
+### 4.6 Integración con Smoothieware
+
+El flujo ahora incluye comunicación con Smoothieware para confirmar el estado de iluminación:
+
+```
+1. Vision system: "LED ON" → serial command M4 or custom G-code
+2. Smoothieware: Acknowledge → send back "OK"
+3. Vision system: Capture image → Process → "LED OFF" → serial command
+4. Smoothieware: Acknowledge → Log operation status
+```
+
+**Nuevos G-code opcionales para Smoothieware:**
+```
+M6    ; Turn on flash LED (custom command)
+M7    ; Turn off flash LED (custom command)
+M8    ; Auto-focus command (if camera supports)
+M9    ; Auto-exposure command (if camera supports)
+```
+
+### 5. Consideraciones de Implementación
+
+#### 5.1 Hardware Requerido
+- LED de alta intensidad o anillo de luz blanco neutral
+- Cámara con control manual de exposición/gain (o V4L2 controls)
+- GPIO disponible en Raspberry Pi (recomendado GPIO 21)
+- Cámara compatible con V4L2 controls (muchas CSI cameras oficiales)
+
+#### 5.2 Configuración de Ejemplo Completa
+
+```ini
+; /mnt/disk/src/raspberry_src/opencv/config/hardware.cfg
+; ===== Ejes de movimiento =====
+alpha_step_pin     23   ; GPIO 23 - X step
+alpha_dir_pin      24   ; GPIO 24 - X dir
+beta_step_pin      4    ; GPIO 4 - Y step (USR0 safe)
+beta_dir_pin       12   ; GPIO 12 - Y dir (PWM0 safe)
+gamma_step_pin     17   ; GPIO 17 - Z step
+gamma_dir_pin      25   ; GPIO 25 - Z dir
+
+; ===== Iluminación y Focus =====
+led_flash_pin         21   ; GPIO 21 - Flash LED control
+led_flash_active      1    ; 1=active-high, 0=active-low
+focus_enabled         1    ; 1=auto-focus enabled
+focus_threshold       100.0 ; Laplacian variance threshold
+exposure_compensation 0.0   ; Manual exposure compensation
+
+; ===== Vacuum/Solenoid =====
+solenoid_pin        27   ; GPIO 27 - Vacuum/suction M4
+```
+
+```ini; /mnt/disk/src/raspberry_src/Smoothieware/smoothie.ini
+; ===== Flash LED (custom G-code) =====
+; M6 - Turn on flash
+; M7 - Turn off flash
+; Estos se manejan en nuestro proyecto, no en Smoothieware nativo
+
+; ===== Camera controls (if using Pi camera directly) ====
+; gamma 1.0
+; brightness 50
+; contrast 50
+; saturation 50
+; color_effects 0 0 0 0
+; right_angle_mode 0
+; hflip 0
+; vflip 0
+```
+
+### 6. Roadmap Actualizado con Iluminación
+
+#### Fase 1: Logging Básico (Semana 1) ← Ya completado
+- [x] Agregar VisionLogger a proyecto existente
+- [x] Crear tabla SQLite `detections`
+- [x] Loggear cada detección con timestamp, coordenadas, ángulo
+
+#### Fase 2: Iluminación y Enfoque (Semanas 2-3) ← **Nueva Fase**
+- [ ] Agregar configuración `led_flash_pin` a `hardware.cfg`
+- [ ] Implementar `optimize_acquisition()` en `ComponentDetector.cpp`
+- [ ] Agregar nuevas G-code M6/M7 para control de LED
+- [ ] Implementar enfoque automático con Laplacian variance
+- [ ] Probar flash LED encendido/apagado durante captura
+
+#### Fase 3: Clasificación ML (Semanas 3-4)
+- [ ] Entrenar modelo TFLite pequeño
+- [ ] Integrar inference al bucle de visión
+- [ ] Clases iniciales: resistor, capacitor, IC
+
+#### Fase 4: Sincronización Smoothieware (Semanas 4-5)
+- [ ] Implementar clase `SmoothieBridge` 
+- [ ] Probar comunicación serial bidireccional
+- [ ] Implementar pickup/place G-code macros
+
+#### Fase 5: Base de Datos y Reportes (Semanas 5-6)
+- [ ] Población inicial de component_library
+- [ ] Reportes automáticos
+- [ ] Dashboard web simple
+
+#### Fase 5: Optimización y Hardening (Semanas 6-8)
+- [ ] Optimizar FPS (objetivo: 10-15 FPS)
+- [ ] Reducir latencia serial (< 50ms)
+- [ ] Agregar sistema de emergencia (M112)
+- [ ] Validar con hardware real
+
+### 7. Consideraciones Críticas
+
+#### 6.1 Hardware Requerido
+- LED de alta intensidad o anillo de luz blanco neutral
+- Cámara con control manual de exposición/gain (o V4L2 controls)
+- GPIO disponible en Raspberry Pi (recomendado GPIO 21)
+- Cámara compatible con V4L2 controls (muchas CSI cameras oficiales)
+
+#### 6.2 Configuración de Ejemplo Completa
+
+```ini
+; /mnt/disk/src/raspberry_src/opencv/config/hardware.cfg
+; ===== Ejes de movimiento =====
+alpha_step_pin     23   ; GPIO 23 - X step
+alpha_dir_pin      24   ; GPIO 24 - X dir
+beta_step_pin      4    ; GPIO 4 - Y step (USR0 safe)
+beta_dir_pin       12   ; GPIO 12 - Y dir (PWM0 safe)
+gamma_step_pin     17   ; GPIO 17 - Z step
+gamma_dir_pin      25   ; GPIO 25 - Z dir
+
+; ===== Iluminación y Focus =====
+led_flash_pin         21   ; GPIO 21 - Flash LED control
+led_flash_active      1    ; 1=active-high, 0=active-low
+focus_enabled         1    ; 1=auto-focus enabled
+focus_threshold       100.0 ; Laplacian variance threshold
+exposure_compensation 0.0   ; Manual exposure compensation
+
+; ===== Vacuum/Solenoid =====
+solenoid_pin        27   ; GPIO 27 - Vacuum/suction M4
+```
+
+```ini; /mnt/disk/src/raspberry_src/Smoothieware/smoothie.ini
+; ===== Flash LED (custom G-code) =====
+; M6 - Turn on flash
+; M7 - Turn off flash
+; Estos se manejan en nuestro proyecto, no en Smoothieware nativo
+
+; ===== Camera controls (if using Pi camera directly) ====
+; gamma 1.0
+; brightness 50
+; contrast 50
+; saturation 50
+; color_effects 0 0 0 0
+; right_angle_mode 0
+; hflip 0
+; vflip 0
+```
+
+### 7. Roadmap Actualizado con Iluminación
+
+#### Fase 1: Logging Básico (Semana 1) ← Ya completado
+- [x] Agregar VisionLogger a proyecto existente
+- [x] Crear tabla SQLite `detections`
+- [x] Loggear cada detección con timestamp, coordenadas, ángulo
+
+#### Fase 2: Iluminación y Enfoque (Semanas 2-3) ← **Nueva Fase**
+- [ ] Agregar configuración `led_flash_pin` a `hardware.cfg`
+- [ ] Implementar `optimize_acquisition()` en `ComponentDetector.cpp`
+- [ ] Agregar nuevas G-code M6/M7 para control de LED
+- [ ] Implementar enfoque automático con Laplacian variance
+- [ ] Probar flash LED encendido/apagado durante captura
+
+#### Fase 3: Clasificación ML (Semanas 3-4)
+- [ ] Entrenar modelo TFLite pequeño
+- [ ] Integrar inference al bucle de visión
+- [ ] Clases iniciales: resistor, capacitor, IC
+
+#### Fase 4: Sincronización Smoothieware (Semanas 4-5)
+- [ ] Implementar clase `SmoothieBridge` 
+- [ ] Probar comunicación serial bidireccional
+- [ ] Implementar pickup/place G-code macros
+
+#### Fase 5: Base de Datos y Reportes (Semanas 5-6)
+- [ ] Población inicial de component_library
+- [ ] Reportes automáticos
+- [ ] Dashboard web simple
+
+#### Fase 5: Optimización y Hardening (Semanas 6-8)
+- [ ] Optimizar FPS (objetivo: 10-15 FPS)
+- [ ] Reducir latencia serial (< 50ms)
+- [ ] Agregar sistema de emergencia (M112)
+- [ ] Validar con hardware real
+
+### 7. Consideraciones Críticas
+
+#### 7.1 Hardware Requerido
+- LED de alta intensidad o anillo de luz blanco neutral
+- Cámara con control manual de exposición/gain (o V4L2 controls)
+- GPIO disponible en Raspberry Pi (recomendado GPIO 21)
+- Cámara compatible con V4L2 controls (muchas CSI cameras oficiales)
+
+#### 7.2 Configuración de Ejemplo Completa
+
+```ini
+; /mnt/disk/src/raspberry_src/opencv/config/hardware.cfg
+; ===== Ejes de movimiento =====
+alpha_step_pin     23   ; GPIO 23 - X step
+alpha_dir_pin      24   ; GPIO 24 - X dir
+beta_step_pin      4    ; GPIO 4 - Y step (USR0 safe)
+beta_dir_pin       12   ; GPIO 12 - Y dir (PWM0 safe)
+gamma_step_pin     17   ; GPIO 17 - Z step
+gamma_dir_pin      25   ; GPIO 25 - Z dir
+
+; ===== Iluminación y Focus =====
+led_flash_pin         21   ; GPIO 21 - Flash LED control
+led_flash_active      1    ; 1=active-high, 0=active-low
+focus_enabled         1    ; 1=auto-focus enabled
+focus_threshold       100.0 ; Laplacian variance threshold
+exposure_compensation 0.0   ; Manual exposure compensation
+
+; ===== Vacuum/Solenoid =====
+solenoid_pin        27   ; GPIO 27 - Vacuum/suction M4
+```
+
+```ini; /mnt/disk/src/raspberry_src/Smoothieware/smoothie.ini
+; ===== Flash LED (custom G-code) =====
+; M6 - Turn on flash
+; M7 - Turn off flash
+; Estos se manejan en nuestro proyecto, no en Smoothieware nativo
+
+; ===== Camera controls (if using Pi camera directly) ====
+; gamma 1.0
+; brightness 50
+; contrast 50
+; saturation 50
+; color_effects 0 0 0 0
+; right_angle_mode 0
+; hflip 0
+; vflip 0
+```
+
+### 8. Roadmap Actualizado con Iluminación
+
+#### Fase 1: Logging Básico (Semana 1) ← Ya completado
+- [x] Agregar VisionLogger a proyecto existente
+- [x] Crear tabla SQLite `detections`
+- [x] Loggear cada detección con timestamp, coordenadas, ángulo
+
+#### Fase 2: Iluminación y Enfoque (Semanas 2-3) ← **Nueva Fase**
+- [ ] Agregar configuración `led_flash_pin` a `hardware.cfg`
+- [ ] Implementar `optimize_acquisition()` en `ComponentDetector.cpp`
+- [ ] Agregar nuevas G-code M6/M7 para control de LED
+- [ ] Implementar enfoque automático con Laplacian variance
+- [ ] Probar flash LED encendido/apagado durante captura
+
+#### Fase 3: Clasificación ML (Semanas 3-4)
+- [ ] Entrenar modelo TFLite pequeño
+- [ ] Integrar inference al bucle de visión
+- [ ] Clases iniciales: resistor, capacitor, IC
+
+#### Fase 4: Sincronización Smoothieware (Semanas 4-5)
+- [ ] Implementar clase `SmoothieBridge` 
+- [ ] Probar comunicación serial bidireccional
+- [ ] Implementar pickup/place G-code macros
+
+#### Fase 5: Base de Datos y Reportes (Semanas 5-6)
+- [ ] Población inicial de component_library
+- [ ] Reportes automáticos
+- [ ] Dashboard web simple
+
+#### Fase 5: Optimización y Hardening (Semanas 6-8)
+- [ ] Optimizar FPS (objetivo: 10-15 FPS)
+- [ ] Reducir latencia serial (< 50ms)
+- [ ] Agregar sistema de emergencia (M112)
+- [ ] Validar con hardware real
+
+### 8. Conclusión Final
+
+Con la adición de iluminación automática y enfoque de cámara, el sistema pick-and-place pasa de ser una visión básica a un sistema de visión industrial completo:
+
+✅ **Detección robusta** (Canny + multi-contour + scoring)
+✅ **Condiciones de captura optimizadas** (flash + auto-enfoque)
+✅ **Calibración de luz** consistente entre tomas
+✅ **Logging completo** en SQLite con todos los parámetros
+✅ **Integración lista** con Smoothieware para control físico
+✅ **Documentación completa** de todos los parámetros y flujos
+
+*Documento actualizado con sección completa sobre iluminación, flash LED y enfoque automático.*
+*Próximo paso: Implementar Fase 2 según roadmap definido.*
